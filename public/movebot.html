@@ -472,6 +472,7 @@ dialog .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
     <div class="progress" id="prog" hidden style="flex-basis:100%"><span></span></div>
     <label class="tog" id="dryWrap"><input type="checkbox" id="dry"> Dry run</label>
     <button class="btn" id="newBtn" type="button">New search</button>
+    <button class="btn" id="stopBtn" type="button" hidden>Stop</button>
     <button class="btn primary big" id="moveBtn" type="button">Move to Marketplace</button>
   </div>
 </div>
@@ -635,15 +636,19 @@ function render(){
   if(n) n.onclick=()=>{S.selected=new Set();render()};
   const sa=$("#showAll"); if(sa) sa.onclick=()=>{S.showAll=!S.showAll;render()};
   const bt=$("#againTop"); if(bt) bt.onclick=()=>find(S.lastText);
+  const rf=$("#retryFailed"); if(rf) rf.onclick=()=>{ // back to review with only the failed ones selected
+    const failed=[...S.result].filter(([,x])=>!x.ok).map(([id])=>id);
+    S.selected=new Set(failed); S.phase="review"; S.showAll=false; S.page=0; render(); scrollTo({top:0,behavior:"smooth"}); };
   renderBands(); renderBar(sel.length);
 }
 function resultHeader(){
   const R=S.res, others=S.rows.length-S.result.size;
-  const head=R.dry_run?`Dry run — ${R.moved} ${MANY} would be moved to the marketplace`:`✓ ${R.moved} ${R.moved===1?ONE:MANY} moved to the marketplace${R.failed?` · <span style="color:var(--warn)">${R.failed} failed</span>`:""}`;
+  const stoppedNote=R.stopped?` · <span style="color:var(--warn)">stopped — ${R.notSent.toLocaleString()} not sent</span>`:"";
+  const head=R.dry_run?`Dry run — ${R.moved} ${MANY} would be moved to the marketplace`:`✓ ${R.moved.toLocaleString()} ${R.moved===1?ONE:MANY} moved to the marketplace${R.failed?` · <span style="color:var(--warn)">${R.failed.toLocaleString()} failed</span>`:""}`+stoppedNote;
   const sub=R.dry_run?`Nothing was written. Example call: <code>${esc(R.sample_call?R.sample_call.method+" "+R.sample_call.url:"")}</code>${R.sample_call&&R.sample_call.body!==undefined?` <code>${esc(JSON.stringify(R.sample_call.body))}</code>`:""}`:R.failed?"Failed cards show the error from admin on the tile. Fix and try them again.":"Run the search again to see their new status.";
   return `<div class="summary result">
     <div><div class="rh">${head}</div><div class="dim small">${sub}</div></div>
-    <div class="totals"><button class="btn" type="button" id="againTop">↻ Search again</button>${others>0?`<button class="btn link" type="button" id="showAll">${S.showAll?"Show only moved cards":`Also show ${others} not included`}</button>`:""}</div>
+    <div class="totals">${(R.failed+(R.notSent||0))&&!R.dry_run?`<button class="btn primary" type="button" id="retryFailed">${R.notSent?"Continue with":"Retry"} ${(R.failed+(R.notSent||0)).toLocaleString()} not moved</button>`:""}<button class="btn" type="button" id="againTop">↻ Search again</button>${others>0?`<button class="btn link" type="button" id="showAll">${S.showAll?"Show only moved cards":`Also show ${others} not included`}</button>`:""}</div>
   </div>`;
 }
 function tile(r){
@@ -722,6 +727,7 @@ function renderBar(n){
   if(ME&&!ME.move_configured){ mb.disabled=true; msg.innerHTML=`<span style="color:var(--warn)">Move isn't wired yet — set MM_PATH / MM_METHOD / MM_BODY in Vercel.</span>`; return; }
   mb.disabled=!n||S.phase!=="review";
   mb.textContent=S.phase==="working"?"Moving…":`Move to Marketplace (${n})`;
+  if(S.phase==="working") return;
   if(S.phase==="review") msg.innerHTML=n?`<b>${n}</b> ${n===1?ONE:MANY} will be moved to the marketplace`:`<span class="dim">Select ${MANY} to move.</span>`;
 }
 
@@ -793,19 +799,33 @@ $("#moveBtn").onclick=async()=>{
     yes:dry?"Yes, dry run":"Yes, move", word:!dry&&sel.length>=25?String(sel.length):null});
   if(!ok) return;
   S.phase="working"; render();
-  const prog=$("#prog"), bar=prog.querySelector("span"); prog.hidden=false; bar.style.width="0%";
-  const parts=chunks(sel.map(r=>({item_id:r.item_id,ev:r.ev??null,label:S.cat==="watches"?watchKey(r):cardKey(r)})),ME.max_items_per_run||250);
-  const all=[]; let done=0;
+  // big jobs go in batches of 200 — each batch is one request, so a 5,000-card move is 25 short requests
+  // with a live progress line; a failed batch doesn't stop the run, and Stop finishes the current batch first
+  const BATCH=Math.min(200,ME.max_items_per_run||200);
+  const prog=$("#prog"), bar=prog.querySelector("span"), msg=$("#barmsg"), stop=$("#stopBtn");
+  prog.hidden=false; bar.style.width="0%"; stop.hidden=false; stop.disabled=false; stop.textContent="Stop";
+  let stopped=false; stop.onclick=()=>{stopped=true; stop.disabled=true; stop.textContent="Stopping after this batch…";};
+  const leaving=e=>{e.preventDefault(); e.returnValue="";}; addEventListener("beforeunload",leaving);
+  const parts=chunks(sel.map(r=>({item_id:r.item_id,ev:r.ev??null,label:S.cat==="watches"?watchKey(r):cardKey(r)})),BATCH);
+  const all=[]; let done=0, okN=0, badN=0; const t0=Date.now();
   S.result=new Map();
-  for(const items of parts){
+  const line=(i)=>{ const sec=(Date.now()-t0)/1000, left=done?Math.round(sec/done*(sel.length-done)):null;
+    msg.innerHTML=`${dry?"Dry run · ":""}<b>${done.toLocaleString()}</b> of ${sel.length.toLocaleString()} ${MANY} · batch ${Math.min(i+1,parts.length)} of ${parts.length} · <span class="link-own">✓ ${okN.toLocaleString()}</span>${badN?` · <span style="color:var(--warn)">✗ ${badN.toLocaleString()}</span>`:""}${left!=null&&done<sel.length?` · ~${left>=90?Math.round(left/60)+" min":left+"s"} left`:""}`; };
+  line(0);
+  for(let i=0;i<parts.length;i++){
+    if(stopped){ for(const p of parts.slice(i)) for(const it of p) S.result.set(it.item_id,{ok:false,status:0,error:"Not sent — stopped"}); break; }
+    const items=parts[i];
     try{ const r=await api("move",{items,dry_run:dry,category:S.cat}); all.push(r);
       for(const id of r.moved_ids) S.result.set(id,{ok:true});
       for(const f of r.failures) S.result.set(f.item_id,{ok:false,status:f.status,error:f.error}); }
     catch(e){ for(const it of items) S.result.set(it.item_id,{ok:false,status:0,error:e.message}); }
-    done+=items.length; bar.style.width=Math.round(done/sel.length*100)+"%";
+    done+=items.length; okN=[...S.result.values()].filter(x=>x.ok).length; badN=S.result.size-okN;
+    bar.style.width=Math.round(done/sel.length*100)+"%"; line(i+1);
   }
-  prog.hidden=true;
-  S.res={dry_run:all.length?all[0].dry_run:dry, moved:[...S.result.values()].filter(x=>x.ok).length, failed:[...S.result.values()].filter(x=>!x.ok).length, sample_call:all[0]?all[0].sample_call:null};
+  removeEventListener("beforeunload",leaving);
+  prog.hidden=true; stop.hidden=true;
+  const vals=[...S.result.values()], notSent=vals.filter(x=>x.error==="Not sent — stopped").length;
+  S.res={dry_run:all.length?all[0].dry_run:dry, stopped, notSent, moved:vals.filter(x=>x.ok).length, failed:vals.filter(x=>!x.ok).length-notSent, sample_call:all[0]?all[0].sample_call:null};
   S.phase="done"; S.page=0; render(); renderHistory(); scrollTo({top:0,behavior:"smooth"});
 };
 

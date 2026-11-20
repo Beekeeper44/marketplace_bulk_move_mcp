@@ -212,7 +212,7 @@ export async function POST(req: Request, ctx: Ctx) {
         const typedW = wr.min != null || wr.max != null;
         const r = await queryWatches(wr.rest, typedW ? wr.min : nn(body.min_ev), typedW ? wr.max : nn(body.max_ev));
         const rangeW = typedW ? { ...(wr.min != null ? { min_estimated_value: wr.min } : {}), ...(wr.max != null ? { max_estimated_value: wr.max } : {}) } : {};
-        const LIMIT = 2000;
+        const LIMIT = 6000; // big moves: up to 6,000 on screen, moved 200 per batch
         const moved = await recentMoves(r.rows.slice(0, LIMIT).map((x) => x.item_id).filter(Boolean)).catch(() => new Map());
         return json({ ms: Date.now() - t0, total: r.rows.length, in_question: r.total_in_question, question_id: r.question_id, has_filter: !!(r.query.filters.length || r.query.free.length || typedW), no_id: r.no_id,
           parsed: { filters: [...r.query.filters.map((f) => [f.field, f.value] as [string, string]), ...(r.query.free.length ? [["contains", r.query.free.join(" ")] as [string, string]] : [])]
