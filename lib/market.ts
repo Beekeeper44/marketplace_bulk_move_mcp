@@ -66,7 +66,12 @@ async function send(session: AdminSession, call: { method: string; url: string; 
       if (res.ok) return { ok: true, status: res.status };
       if (res.status === 404) return { ok: false, status: 404, error: "Not in the repack warehouse (already on the marketplace?)" };
       if (res.status === 429 || res.status >= 500) { await new Promise((r) => setTimeout(r, 500 * attempt)); continue; }
-      return { ok: false, status: res.status, error: (await res.text()).slice(0, 300) };
+      const text = (await res.text()).slice(0, 600);
+      if (res.status === 403 && /invalid claim/i.test(text)) {
+        let ids: string[] = []; try { ids = (JSON.parse(text)?.claimValidationErrors ?? []).map((c: { id?: string }) => String(c?.id ?? "")).filter(Boolean); } catch { /* not JSON */ }
+        return { ok: false, status: 403, error: `Admin refused the login (invalid claim${ids.length ? ": " + ids.join(", ") : ""})${ids.includes("st-mfa") ? " — MFA not marked done; check ADMIN_SESSION_MFA_DONE isn't false" : ""}` };
+      }
+      return { ok: false, status: res.status, error: text.slice(0, 300) };
     } catch (e) {
       if (attempt === 3) return { ok: false, status: 0, error: String(e) };
       await new Promise((r) => setTimeout(r, 500 * attempt));

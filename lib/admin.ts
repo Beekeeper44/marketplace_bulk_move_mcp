@@ -25,7 +25,7 @@ function init() {
     },
     // SUPERTOKENS_USER_ROLES=true adds the person's admin roles/permissions to the session it mints,
     // for when admin checks roles in the token (symptom: their own admin works, ev-bot gets 403)
-    recipeList: [Session.init(), ...(process.env.SUPERTOKENS_USER_ROLES === "true" ? [UserRoles.init()] : [])],
+    recipeList: [Session.init(), ...(config.sessionUserRoles() ? [UserRoles.init()] : [])],
   });
   initialized = true;
 }
@@ -297,13 +297,12 @@ export async function adminAccess(adminUserId: string): Promise<{ ok: boolean; s
   let session: AdminSession | null = null;
   try {
     session = await openAdminSession(adminUserId);
-    const res = await fetch(url(config.evHistoryPath() || "/admin/estimate-value/search"), {
-      method: "POST",
-      headers: headers(session.accessToken),
-      body: JSON.stringify({ where: { cardId: { equals: "00000000-0000-0000-0000-000000000000" } }, limit: 1, offset: 0 }),
-    });
-    if (res.ok) return { ok: true, status: res.status };
-    return { ok: false, status: res.status, error: (await res.text()).slice(0, 200) };
+    // test the area this app writes to: the repack warehouse (cards and watches), not ev-bot's EV endpoint
+    for (const cat of ["card", "watch"]) {
+      const res = await fetch(url(`/admin/v1/repacks/warehouse?category=${cat}&limit=1`), { headers: headers(session.accessToken) });
+      if (!res.ok) return { ok: false, status: res.status, error: `${cat} warehouse: ${(await res.text()).slice(0, 200)}` };
+    }
+    return { ok: true, status: 200 };
   } catch (e) {
     return { ok: false, status: 0, error: e instanceof Error ? e.message : String(e) };
   } finally {

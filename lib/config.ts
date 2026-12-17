@@ -60,7 +60,10 @@ export const config = {
   // Set to false to require every person to be linked.
   sharedSessionFallback: () => (process.env.SHARED_SESSION_FALLBACK ?? "true").toLowerCase() !== "false",
   sessionTenantId: () => process.env.ADMIN_SESSION_TENANT_ID || "public",
-  sessionMfaDone: () => (process.env.ADMIN_SESSION_MFA_DONE ?? "false").toLowerCase() === "true",
+  // On by default, same as the working ev-bot setup: the session carries the person's admin roles and says MFA is done.
+  // Set either to "false" in Vercel to turn it off.
+  sessionMfaDone: () => (process.env.ADMIN_SESSION_MFA_DONE ?? "true").toLowerCase() !== "false",
+  sessionUserRoles: () => (process.env.SUPERTOKENS_USER_ROLES ?? "true").toLowerCase() !== "false",
   sessionMfaFactors: () => (process.env.ADMIN_SESSION_MFA_FACTORS || "emailpassword,thirdparty,totp,otp-email,otp-phone,link-email,link-phone").split(",").map((x) => x.trim()).filter(Boolean),
   sessionExtraPayload: (): Record<string, unknown> | undefined => {
     const raw = process.env.ADMIN_SESSION_EXTRA_PAYLOAD;
